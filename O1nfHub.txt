@@ -1,6 +1,6 @@
--- LocalScript: O1NF HUB (Viewmodel Highlight + DynamicZeroRecoil + Log + Overview + Auto-Teleport)
+-- LocalScript: O1NF HUB (Viewmodel Highlight + DynamicZeroRecoil Button + Log + Overview + Auto-Teleport)
 -- Location: StarterPlayer > StarterPlayerScripts
--- F1: Toggle Hub | F2: Destroy script & owned Highlights only | F6: Toggle No-Recoil
+-- F1: Toggle Hub | F2: Destroy script & owned Highlights only
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
@@ -267,125 +267,104 @@ local function setEspEnabled(state: boolean, silent: boolean?)
 	end
 end
 
----------------------------------------------------------------- DynamicZeroRecoil System (Matched)
-local RECOIL_SETTINGS = {
-	Enabled = false,
-	ToggleKey = Enum.KeyCode.F6,
-	ActiveKey = Enum.UserInputType.MouseButton1,
-	Sens = 1.0,
-	Smoothness = 0.12,
-}
+---------------------------------------------------------------- DynamicZeroRecoil (Raw Button Runner)
+local recoilExecuted = false
+local syncRecoilBtn: (() -> ())? = nil
 
-local targetX, targetY, targetZ = 0, 0, 0
-local isFiring = false
-local recoveryTime = 0
-local recoilBound = false
-local syncRecoilUi: (() -> ())? = nil
-
-local function getCamera(): Camera?
-	return Workspace.CurrentCamera
-end
-
-local function sync()
-	local camera = getCamera()
-	if not camera then
-		return
-	end
-	local x, y, z = camera.CFrame:ToEulerAnglesYXZ()
-	targetX, targetY, targetZ = x, y, z
-end
-
-local function stepDynamicZeroRecoil(dt: number)
-	if destroyed then
-		return
-	end
-	local camera = getCamera()
-	if not camera then
-		return
-	end
-
-	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
-		sync()
-		return
-	end
-
-	local char = player.Character
-	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not humanoid or humanoid.Health <= 0 then
-		sync()
-		return
-	end
-
-	local delta = UserInputService:GetMouseDelta()
-	local _, _, realZ = camera.CFrame:ToEulerAnglesYXZ()
-	local flip = (camera.CFrame.UpVector.Y < 0) and -1 or 1
-
-	if RECOIL_SETTINGS.Enabled and UserInputService:IsMouseButtonPressed(RECOIL_SETTINGS.ActiveKey) then
-		isFiring = true
-		recoveryTime = 0.35
-
-		targetY = targetY - math.rad(delta.X * RECOIL_SETTINGS.Sens * 0.48 * flip)
-		targetX = targetX - math.rad(delta.Y * RECOIL_SETTINGS.Sens * 0.48)
-		targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
-
-		camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, realZ)
-	else
-		if isFiring then
-			if recoveryTime > 0 then
-				recoveryTime = recoveryTime - dt
-
-				if delta.Magnitude > 0 then
-					targetY = targetY - math.rad(delta.X * RECOIL_SETTINGS.Sens * 0.48 * flip)
-					targetX = targetX - math.rad(delta.Y * RECOIL_SETTINGS.Sens * 0.48)
-					targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
-				end
-
-				camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, targetZ)
-			else
-				sync()
-				isFiring = false
-			end
-		else
-			sync()
-		end
-	end
-end
-
-local function bindRecoil()
-	if recoilBound then
-		return
-	end
-	recoilBound = true
-	sync()
-	RunService:BindToRenderStep("DynamicZeroRecoil", Enum.RenderPriority.Camera.Value + 1, stepDynamicZeroRecoil)
-end
-
-local function unbindRecoil()
-	if not recoilBound then
-		return
-	end
-	recoilBound = false
+local function unbindDynamicZeroRecoil()
+	recoilExecuted = false
+	env.O1NF_DZR_LOADED = false
 	pcall(function()
 		RunService:UnbindFromRenderStep("DynamicZeroRecoil")
 	end)
 end
 
-local function setRecoilEnabled(state: boolean, silent: boolean?)
-	if RECOIL_SETTINGS.Enabled == state then
+local function runDynamicZeroRecoilScript()
+	if destroyed then
 		return
 	end
-	RECOIL_SETTINGS.Enabled = state
-	if state then
-		if not silent then
-			pushLog("DynamicZeroRecoil enabled", THEME.success)
+	if recoilExecuted or env.O1NF_DZR_LOADED then
+		pushLog("DynamicZeroRecoil already executed", THEME.warn)
+		if syncRecoilBtn then
+			syncRecoilBtn()
 		end
-	else
-		if not silent then
-			pushLog("DynamicZeroRecoil disabled", THEME.warn)
-		end
+		return
 	end
-	if syncRecoilUi then
-		syncRecoilUi()
+
+	recoilExecuted = true
+	env.O1NF_DZR_LOADED = true
+
+	local lp = game.Players.LocalPlayer
+	local camera = workspace.CurrentCamera
+	local RunService = game:GetService("RunService")
+	local UIS = game:GetService("UserInputService")
+
+	local Settings = {
+		Enabled = true,
+		ActiveKey = Enum.UserInputType.MouseButton1,
+		Sens = 1.0,
+		Smoothness = 0.12
+	}
+
+	local targetX, targetY, targetZ = 0, 0, 0
+	local isFiring = false
+	local recoveryTime = 0
+
+	local function sync()
+		local x, y, z = camera.CFrame:ToEulerAnglesYXZ()
+		targetX, targetY, targetZ = x, y, z
+	end
+
+	sync()
+
+	RunService:BindToRenderStep("DynamicZeroRecoil", Enum.RenderPriority.Camera.Value + 1, function(dt)
+		if destroyed then return end
+		if UIS.MouseBehavior == Enum.MouseBehavior.Default then sync() return end
+
+		local char = lp.Character
+		if not char or not char:FindFirstChildOfClass("Humanoid") or char.Humanoid.Health <= 0 then
+			sync()
+			return
+		end
+
+		local delta = UIS:GetMouseDelta()
+		local _, _, realZ = camera.CFrame:ToEulerAnglesYXZ()
+		local flip = (camera.CFrame.UpVector.Y < 0) and -1 or 1
+
+		if Settings.Enabled and UIS:IsMouseButtonPressed(Settings.ActiveKey) then
+			isFiring = true
+			recoveryTime = 0.35
+
+			targetY = targetY - math.rad(delta.X * Settings.Sens * 0.48 * flip)
+			targetX = targetX - math.rad(delta.Y * Settings.Sens * 0.48)
+			targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
+
+			camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, realZ)
+		else
+			if isFiring then
+				if recoveryTime > 0 then
+					recoveryTime = recoveryTime - dt
+
+					if delta.Magnitude > 0 then
+						targetY = targetY - math.rad(delta.X * Settings.Sens * 0.48 * flip)
+						targetX = targetX - math.rad(delta.Y * Settings.Sens * 0.48)
+						targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
+					end
+
+					camera.CFrame = CFrame.new(camera.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, targetZ)
+				else
+					sync()
+					isFiring = false
+				end
+			else
+				sync()
+			end
+		end
+	end)
+
+	pushLog("DynamicZeroRecoil executed", THEME.success)
+	if syncRecoilBtn then
+		syncRecoilBtn()
 	end
 end
 
@@ -410,7 +389,6 @@ local function restoreMouseState()
 	end
 	prevMouseBehavior = nil
 	prevMouseIconEnabled = nil
-	sync()
 end
 
 local function setHubOpen(state: boolean, openBtn: TextButton, mainFrame: Frame)
@@ -718,6 +696,63 @@ local function buildHub()
 		return switchBg, knob, card
 	end
 
+	local function makeActionCard(
+		parent: Instance,
+		yPos: number,
+		titleText: string,
+		descText: string,
+		buttonText: string,
+		onClick: () -> ()
+	): TextButton
+		local card = make("Frame", {
+			Size = UDim2.new(1, 0, 0, 82),
+			Position = UDim2.fromOffset(0, yPos),
+			BackgroundColor3 = THEME.card,
+			BackgroundTransparency = THEME.cardTrans,
+		}, parent)
+		corner(card, 10)
+		stroke(card, THEME.border, 1, 0.2)
+
+		make("TextLabel", {
+			Size = UDim2.new(1, -135, 0, 24),
+			Position = UDim2.fromOffset(14, 12),
+			BackgroundTransparency = 1,
+			Text = titleText,
+			TextColor3 = THEME.text,
+			Font = FONT_BOLD,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
+
+		make("TextLabel", {
+			Size = UDim2.new(1, -135, 0, 34),
+			Position = UDim2.fromOffset(14, 36),
+			BackgroundTransparency = 1,
+			Text = descText,
+			TextColor3 = THEME.dim,
+			Font = FONT,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
+
+		local actionBtn = make("TextButton", {
+			Size = UDim2.fromOffset(102, 32),
+			Position = UDim2.new(1, -116, 0.5, -16),
+			BackgroundColor3 = THEME.accentSoft,
+			BackgroundTransparency = 0.12,
+			Text = buttonText,
+			TextColor3 = THEME.text,
+			Font = FONT_BOLD,
+			TextSize = 12,
+		}, card)
+		corner(actionBtn, 8)
+		stroke(actionBtn, THEME.border, 1, 0.2)
+
+		actionBtn.Activated:Connect(onClick)
+		return actionBtn
+	end
+
 	makeToggleCard(
 		scriptsPage,
 		4,
@@ -729,23 +764,27 @@ local function buildHub()
 		end
 	)
 
-	local recoilSwitchBtn, recoilKnob = makeToggleCard(
+	local recoilBtn = makeActionCard(
 		scriptsPage,
 		98,
-		"DynamicZeroRecoil (F6)",
-		"Bound camera Euler lock with mouse delta tracking & recovery.",
-		false,
-		function(on)
-			setRecoilEnabled(on, false)
+		"DynamicZeroRecoil",
+		"Runs your exact RenderStep recoil script once on click.",
+		"Execute",
+		function()
+			runDynamicZeroRecoilScript()
 		end
 	)
 
-	syncRecoilUi = function()
-		local on = RECOIL_SETTINGS.Enabled
-		recoilSwitchBtn.BackgroundColor3 = on and THEME.success or Color3.fromRGB(58, 60, 66)
-		TweenService:Create(recoilKnob, TweenInfo.new(0.14), {
-			Position = on and UDim2.fromOffset(31, 3) or UDim2.fromOffset(3, 3),
-		}):Play()
+	syncRecoilBtn = function()
+		if recoilExecuted or env.O1NF_DZR_LOADED then
+			recoilBtn.Text = "Executed"
+			recoilBtn.BackgroundColor3 = THEME.success
+			recoilBtn.TextColor3 = Color3.fromRGB(14, 14, 15)
+		else
+			recoilBtn.Text = "Execute"
+			recoilBtn.BackgroundColor3 = THEME.accentSoft
+			recoilBtn.TextColor3 = THEME.text
+		end
 	end
 
 	-------------------------------- Tab 2: Log
@@ -882,7 +921,7 @@ local function buildHub()
 		Size = UDim2.new(1, -28, 0, 56),
 		Position = UDim2.fromOffset(14, 38),
 		BackgroundTransparency = 1,
-		Text = "Script & Hub Creator: Discord: o1nf\nF1: Toggle Hub  •  F2: Cleanup  •  F6: DynamicZeroRecoil",
+		Text = "Script & Hub Creator: Discord: o1nf\nF1: Toggle Hub  •  F2: Cleanup  •  Button: DynamicZeroRecoil",
 		TextColor3 = THEME.text,
 		Font = FONT,
 		TextSize = 12,
@@ -907,10 +946,9 @@ local function buildHub()
 		env.O1NF_HUB_RUNNING = false
 
 		restoreMouseState()
-		unbindRecoil()
+		unbindDynamicZeroRecoil()
 
 		setEspEnabled(false, true)
-		setRecoilEnabled(false, true)
 
 		for _, conn in ipairs(hlConnections) do
 			conn:Disconnect()
@@ -956,12 +994,6 @@ local function buildHub()
 		end
 	end))
 
-	trackConn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-		if not destroyed then
-			sync()
-		end
-	end))
-
 	trackConn(UserInputService.InputBegan:Connect(function(input, processed)
 		if destroyed then
 			return
@@ -974,13 +1006,8 @@ local function buildHub()
 			destroyHubCompletely()
 			return
 		end
-		if not processed and input.KeyCode == RECOIL_SETTINGS.ToggleKey then
-			setRecoilEnabled(not RECOIL_SETTINGS.Enabled, false)
-			return
-		end
 	end))
 
-	bindRecoil()
 	switchTab("Scripts")
 	pushLog("O1NF HUB loaded (Discord: o1nf)", THEME.accent)
 end
