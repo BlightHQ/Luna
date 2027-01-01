@@ -1,4 +1,4 @@
--- LocalScript: O1NF HUB (Viewmodel Highlight + DynamicZeroRecoil + Log + Overview)
+-- LocalScript: O1NF HUB (Viewmodel Highlight + DynamicZeroRecoil + Log + Overview + Auto-Teleport)
 -- Location: StarterPlayer > StarterPlayerScripts
 -- F1: Toggle Hub | F2: Destroy script & owned Highlights only | F6: Toggle No-Recoil
 
@@ -7,6 +7,21 @@ local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+
+---------------------------------------------------------------- Auto-Teleport Config
+local AUTO_TELEPORT_CONFIG = {
+	Enabled = true,
+	-- ضع هنا رابط Raw أو Loader النهائي إذا أردت إعادة التحميل من مصدر خارجي
+	-- إذا تركته فارغاً، سيحاول استخدام المصدر الممرر أو إعادة تشغيل السكربت الحالي
+	LoaderUrl = "",
+}
+
+local env: { [string]: any } = (getgenv and getgenv()) or (_G :: any)
+if env.O1NF_HUB_RUNNING then
+	return
+end
+env.O1NF_HUB_RUNNING = true
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -14,10 +29,55 @@ local playerGui = player:WaitForChild("PlayerGui")
 local destroyed = false
 local connections: { RBXScriptConnection } = {}
 local gui: ScreenGui? = nil
+local teleportQueued = false
 
 local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
 	table.insert(connections, conn)
 	return conn
+end
+
+local function getQueueTeleport(): ((string) -> ())?
+	local q = queue_on_teleport
+		or (syn and syn.queue_on_teleport)
+		or (fluxus and fluxus.queue_on_teleport)
+		or (env and env.queue_on_teleport)
+	if type(q) == "function" then
+		return q
+	end
+	return nil
+end
+
+local function queueHubOnTeleport(pushLogFn: ((string, Color3?) -> ())?)
+	if not AUTO_TELEPORT_CONFIG.Enabled or teleportQueued then
+		return
+	end
+	local qot = getQueueTeleport()
+	if not qot then
+		return
+	end
+
+	local payload: string? = nil
+	if AUTO_TELEPORT_CONFIG.LoaderUrl ~= "" then
+		payload = string.format(
+			'if not (getgenv and getgenv().O1NF_HUB_RUNNING) then loadstring(game:HttpGet(%q))() end',
+			AUTO_TELEPORT_CONFIG.LoaderUrl
+		)
+	elseif type(env.O1NF_HUB_SOURCE) == "string" and env.O1NF_HUB_SOURCE ~= "" then
+		payload = string.format(
+			'if not (getgenv and getgenv().O1NF_HUB_RUNNING) then loadstring(%q)() end',
+			env.O1NF_HUB_SOURCE
+		)
+	end
+
+	if payload then
+		local ok = pcall(qot, payload)
+		if ok then
+			teleportQueued = true
+			if pushLogFn then
+				pushLogFn("Auto-reexecute queued for next map", Color3.fromRGB(165, 214, 178))
+			end
+		end
+	end
 end
 
 -- Monochrome Black & Gray Theme (subtle transparency on Hub & Cards)
@@ -854,6 +914,7 @@ local function buildHub()
 		end
 		destroyed = true
 		hubOpen = false
+		env.O1NF_HUB_RUNNING = false
 
 		restoreMouseState()
 		unbindRecoil()
@@ -876,10 +937,25 @@ local function buildHub()
 			gui = nil
 		end
 
-		script:Destroy()
+		pcall(function()
+			if script and script.Parent then
+				script:Destroy()
+			end
+		end)
 	end
 
 	closeBtn.Activated:Connect(destroyHubCompletely)
+
+	-- حجز إعادة التشغيل عند بدء الانتقال إلى ماب/سيرفر جديد
+	trackConn(player.OnTeleport:Connect(function(state)
+		if state == Enum.TeleportState.Started then
+			queueHubOnTeleport(pushLog)
+		end
+	end))
+
+	trackConn(TeleportService.LocalPlayerTeleporting:Connect(function()
+		queueHubOnTeleport(pushLog)
+	end))
 
 	local folder = Workspace:FindFirstChild(FOLDER_NAME)
 	if folder then
