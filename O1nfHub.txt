@@ -1,0 +1,923 @@
+-- LocalScript: O1NF HUB (Viewmodel Highlight + DynamicZeroRecoil + Log + Overview)
+-- Location: StarterPlayer > StarterPlayerScripts
+-- F1: Toggle Hub | F2: Destroy script & owned Highlights only | F6: Toggle No-Recoil
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local destroyed = false
+local connections: { RBXScriptConnection } = {}
+local gui: ScreenGui? = nil
+
+local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
+	table.insert(connections, conn)
+	return conn
+end
+
+-- Monochrome Black & Gray Theme (subtle transparency on Hub & Cards)
+local THEME = {
+	bg = Color3.fromRGB(14, 14, 15),
+	panel = Color3.fromRGB(22, 23, 25),
+	card = Color3.fromRGB(32, 33, 36),
+	border = Color3.fromRGB(64, 66, 72),
+	accent = Color3.fromRGB(185, 190, 200),
+	accentSoft = Color3.fromRGB(54, 56, 61),
+	text = Color3.fromRGB(235, 237, 240),
+	dim = Color3.fromRGB(145, 149, 156),
+	success = Color3.fromRGB(165, 214, 178),
+	warn = Color3.fromRGB(212, 190, 138),
+	danger = Color3.fromRGB(224, 118, 124),
+	bgTrans = 0.14,
+	panelTrans = 0.16,
+	cardTrans = 0.20,
+}
+
+local FONT = Enum.Font.GothamMedium
+local FONT_BOLD = Enum.Font.GothamBold
+
+local function make(class: string, props: { [string]: any }, parent: Instance?): any
+	local inst = Instance.new(class)
+	if inst:IsA("GuiObject") then
+		(inst :: any).BorderSizePixel = 0
+	end
+	for k, v in pairs(props) do
+		(inst :: any)[k] = v
+	end
+	inst.Parent = parent
+	return inst
+end
+
+local function corner(parent: Instance, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = parent
+end
+
+local function stroke(parent: Instance, color: Color3, thickness: number?, transparency: number?)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+---------------------------------------------------------------- Log System
+local logEntries: { { timeStr: string, text: string, color: Color3 } } = {}
+local pushLog: (string, Color3?) -> () = function() end
+
+local function formatClock(): string
+	local t = os.date("*t") :: any
+	return string.format("%02d:%02d:%02d", t.hour or 0, t.min or 0, t.sec or 0)
+end
+
+---------------------------------------------------------------- Highlight System (Viewmodels)
+local FOLDER_NAME = "Viewmodels"
+local TARGET_MODEL_NAME = "Viewmodel"
+local HIGHLIGHT_NAME = "VM_AlwaysOnTop_HL"
+
+local highlights: { [Model]: Highlight } = {}
+local hlConnections: { RBXScriptConnection } = {}
+local hookedFolder: Instance? = nil
+local espEnabled = false
+
+local function hasExistingHighlight(model: Model): boolean
+	local ownHl = highlights[model]
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Highlight") and desc ~= ownHl then
+			return true
+		end
+	end
+	return false
+end
+
+local function removeOwnedHighlight(model: Model)
+	local hl = highlights[model]
+	if hl then
+		if hl.Parent then
+			hl:Destroy()
+		end
+		highlights[model] = nil
+	end
+end
+
+local function applyHighlightIfMissing(model: Model)
+	if destroyed or not espEnabled or not model.Parent then
+		return
+	end
+	if model.Name ~= TARGET_MODEL_NAME then
+		return
+	end
+	if highlights[model] and highlights[model].Parent == model then
+		highlights[model].Enabled = true
+		return
+	end
+	if hasExistingHighlight(model) then
+		removeOwnedHighlight(model)
+		return
+	end
+
+	local hl = Instance.new("Highlight")
+	hl.Name = HIGHLIGHT_NAME
+	hl.Adornee = model
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.FillColor = Color3.fromRGB(190, 196, 206)
+	hl.FillTransparency = 0.85
+	hl.OutlineColor = Color3.fromRGB(240, 242, 246)
+	hl.OutlineTransparency = 0.25
+	hl.Enabled = true
+	hl.Parent = model
+
+	highlights[model] = hl
+end
+
+local function clearAllHighlights()
+	for model, _ in pairs(highlights) do
+		removeOwnedHighlight(model)
+	end
+end
+
+local function hookFolder(folder: Instance)
+	if hookedFolder == folder then
+		return
+	end
+	hookedFolder = folder
+
+	if espEnabled then
+		for _, desc in ipairs(folder:GetDescendants()) do
+			if desc:IsA("Model") and desc.Name == TARGET_MODEL_NAME then
+				applyHighlightIfMissing(desc)
+			end
+		end
+	end
+
+	table.insert(hlConnections, folder.DescendantAdded:Connect(function(desc)
+		if destroyed or not espEnabled then
+			return
+		end
+		if desc:IsA("Model") and desc.Name == TARGET_MODEL_NAME then
+			task.defer(function()
+				if not destroyed and espEnabled and desc.Parent and desc:IsDescendantOf(folder) then
+					applyHighlightIfMissing(desc)
+				end
+			end)
+		elseif desc:IsA("Highlight") then
+			local parentModel = desc:FindFirstAncestorOfClass("Model")
+			if parentModel and highlights[parentModel] and desc ~= highlights[parentModel] then
+				removeOwnedHighlight(parentModel)
+			end
+		end
+	end))
+
+	table.insert(hlConnections, folder.DescendantRemoving:Connect(function(desc)
+		if desc:IsA("Model") then
+			removeOwnedHighlight(desc)
+		end
+	end))
+end
+
+local function setEspEnabled(state: boolean, silent: boolean?)
+	if espEnabled == state then
+		return
+	end
+	espEnabled = state
+	if espEnabled then
+		local folder = Workspace:FindFirstChild(FOLDER_NAME)
+		if folder then
+			hookFolder(folder)
+			for _, desc in ipairs(folder:GetDescendants()) do
+				if desc:IsA("Model") and desc.Name == TARGET_MODEL_NAME then
+					applyHighlightIfMissing(desc)
+				end
+			end
+		end
+		if not silent then
+			pushLog("Player / Viewmodel ESP enabled", THEME.success)
+		end
+	else
+		clearAllHighlights()
+		if not silent then
+			pushLog("Player / Viewmodel ESP disabled", THEME.warn)
+		end
+	end
+end
+
+---------------------------------------------------------------- DynamicZeroRecoil System
+local RECOIL_SETTINGS = {
+	Enabled = false,
+	ToggleKey = Enum.KeyCode.F6,
+	ActiveKey = Enum.UserInputType.MouseButton1,
+	Sens = 1.0,
+	Smoothness = 0.12,
+}
+
+local targetX, targetY, targetZ = 0, 0, 0
+local isFiring = false
+local recoveryTime = 0
+local recoilBound = false
+local syncRecoilUi: (() -> ())? = nil
+
+local function getCamera(): Camera?
+	return Workspace.CurrentCamera
+end
+
+local function syncCameraAngles()
+	local cam = getCamera()
+	if not cam then
+		return
+	end
+	local x, y, z = cam.CFrame:ToEulerAnglesYXZ()
+	targetX, targetY, targetZ = x, y, z
+end
+
+local function stepDynamicZeroRecoil(dt: number)
+	if destroyed then
+		return
+	end
+	local cam = getCamera()
+	if not cam then
+		return
+	end
+
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.Default then
+		syncCameraAngles()
+		isFiring = false
+		recoveryTime = 0
+		return
+	end
+
+	local char = player.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		syncCameraAngles()
+		isFiring = false
+		recoveryTime = 0
+		return
+	end
+
+	local delta = UserInputService:GetMouseDelta()
+	local _, _, realZ = cam.CFrame:ToEulerAnglesYXZ()
+	local flip = (cam.CFrame.UpVector.Y < 0) and -1 or 1
+
+	if RECOIL_SETTINGS.Enabled and UserInputService:IsMouseButtonPressed(RECOIL_SETTINGS.ActiveKey) then
+		isFiring = true
+		recoveryTime = 0.35
+
+		targetY = targetY - math.rad(delta.X * RECOIL_SETTINGS.Sens * 0.48 * flip)
+		targetX = targetX - math.rad(delta.Y * RECOIL_SETTINGS.Sens * 0.48)
+		targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
+
+		cam.CFrame = CFrame.new(cam.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, realZ)
+	else
+		if isFiring then
+			if recoveryTime > 0 then
+				recoveryTime = recoveryTime - dt
+
+				if delta.Magnitude > 0 then
+					targetY = targetY - math.rad(delta.X * RECOIL_SETTINGS.Sens * 0.48 * flip)
+					targetX = targetX - math.rad(delta.Y * RECOIL_SETTINGS.Sens * 0.48)
+					targetX = math.clamp(targetX, math.rad(-85), math.rad(85))
+				end
+
+				cam.CFrame = CFrame.new(cam.CFrame.Position) * CFrame.fromEulerAnglesYXZ(targetX, targetY, targetZ)
+			else
+				syncCameraAngles()
+				isFiring = false
+			end
+		else
+			syncCameraAngles()
+		end
+	end
+end
+
+local function bindRecoil()
+	if recoilBound then
+		return
+	end
+	recoilBound = true
+	syncCameraAngles()
+	RunService:BindToRenderStep("DynamicZeroRecoil", Enum.RenderPriority.Camera.Value + 1, stepDynamicZeroRecoil)
+end
+
+local function unbindRecoil()
+	if not recoilBound then
+		return
+	end
+	recoilBound = false
+	pcall(function()
+		RunService:UnbindFromRenderStep("DynamicZeroRecoil")
+	end)
+end
+
+local function setRecoilEnabled(state: boolean, silent: boolean?)
+	if RECOIL_SETTINGS.Enabled == state then
+		return
+	end
+	RECOIL_SETTINGS.Enabled = state
+	isFiring = false
+	recoveryTime = 0
+	syncCameraAngles()
+
+	if state then
+		if not silent then
+			pushLog("DynamicZeroRecoil enabled", THEME.success)
+		end
+	else
+		if not silent then
+			pushLog("DynamicZeroRecoil disabled", THEME.warn)
+		end
+	end
+	if syncRecoilUi then
+		syncRecoilUi()
+	end
+end
+
+---------------------------------------------------------------- Mouse Unlock / ShiftLock Guard
+local hubOpen = false
+local unlockConn: RBXScriptConnection? = nil
+local prevMouseBehavior: Enum.MouseBehavior? = nil
+local prevMouseIconEnabled: boolean? = nil
+
+local function restoreMouseState()
+	if unlockConn then
+		unlockConn:Disconnect()
+		unlockConn = nil
+	end
+	if prevMouseIconEnabled ~= nil then
+		UserInputService.MouseIconEnabled = prevMouseIconEnabled
+	end
+	if prevMouseBehavior ~= nil then
+		UserInputService.MouseBehavior = prevMouseBehavior
+	else
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+	end
+	prevMouseBehavior = nil
+	prevMouseIconEnabled = nil
+	syncCameraAngles()
+end
+
+local function setHubOpen(state: boolean, openBtn: TextButton, mainFrame: Frame)
+	hubOpen = state
+	mainFrame.Visible = hubOpen
+	openBtn.Visible = not hubOpen
+
+	if hubOpen then
+		if prevMouseBehavior == nil then
+			prevMouseBehavior = UserInputService.MouseBehavior
+		end
+		if prevMouseIconEnabled == nil then
+			prevMouseIconEnabled = UserInputService.MouseIconEnabled
+		end
+
+		if unlockConn then
+			unlockConn:Disconnect()
+			unlockConn = nil
+		end
+
+		unlockConn = RunService.RenderStepped:Connect(function()
+			if destroyed or not hubOpen then
+				return
+			end
+			UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			UserInputService.MouseIconEnabled = true
+		end)
+		pushLog("Hub opened (Mouse unlocked)", THEME.accent)
+	else
+		restoreMouseState()
+		pushLog("Hub minimized", THEME.dim)
+	end
+end
+
+---------------------------------------------------------------- Hub UI
+local function buildHub()
+	local screenGui = make("ScreenGui", {
+		Name = "O1NF_Hub_Gui",
+		ResetOnSpawn = false,
+		DisplayOrder = 150,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	}, playerGui)
+	gui = screenGui
+
+	local openBtn = make("TextButton", {
+		Name = "OpenHubButton",
+		Size = UDim2.fromOffset(126, 40),
+		Position = UDim2.new(0, 14, 0.5, -20),
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = THEME.panelTrans,
+		Text = "O1NF HUB (F1)",
+		TextColor3 = THEME.text,
+		Font = FONT_BOLD,
+		TextSize = 12,
+		AutoButtonColor = false,
+	}, screenGui)
+	corner(openBtn, 10)
+	stroke(openBtn, THEME.border, 1.4, 0.15)
+
+	local openDot = make("Frame", {
+		Size = UDim2.fromOffset(8, 8),
+		Position = UDim2.new(0, 10, 0.5, -4),
+		BackgroundColor3 = THEME.accent,
+	}, openBtn)
+	corner(openDot, 999)
+
+	local mainFrame = make("Frame", {
+		Name = "MainHub",
+		Size = UDim2.fromOffset(470, 315),
+		Position = UDim2.new(0.5, -235, 0.5, -157),
+		BackgroundColor3 = THEME.bg,
+		BackgroundTransparency = THEME.bgTrans,
+		Visible = false,
+		Active = true,
+	}, screenGui)
+	corner(mainFrame, 12)
+	stroke(mainFrame, THEME.border, 1.2, 0.15)
+
+	local topBar = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = THEME.panelTrans,
+	}, mainFrame)
+	corner(topBar, 12)
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0, 12),
+		Position = UDim2.new(0, 0, 1, -12),
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = THEME.panelTrans,
+	}, topBar)
+	make("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		Position = UDim2.new(0, 0, 1, -1),
+		BackgroundColor3 = THEME.border,
+		BackgroundTransparency = 0.25,
+	}, topBar)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -120, 1, 0),
+		Position = UDim2.fromOffset(14, 0),
+		BackgroundTransparency = 1,
+		Text = "O1NF HUB  •  Discord: o1nf",
+		TextColor3 = THEME.text,
+		Font = FONT_BOLD,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, topBar)
+
+	local minBtn = make("TextButton", {
+		Size = UDim2.fromOffset(30, 26),
+		Position = UDim2.new(1, -68, 0.5, -13),
+		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = THEME.cardTrans,
+		Text = "—",
+		TextColor3 = THEME.text,
+		Font = FONT_BOLD,
+		TextSize = 14,
+	}, topBar)
+	corner(minBtn, 6)
+	stroke(minBtn, THEME.border, 1, 0.2)
+
+	local closeBtn = make("TextButton", {
+		Size = UDim2.fromOffset(30, 26),
+		Position = UDim2.new(1, -34, 0.5, -13),
+		BackgroundColor3 = Color3.fromRGB(46, 47, 50),
+		BackgroundTransparency = 0.18,
+		Text = "X",
+		TextColor3 = THEME.text,
+		Font = FONT_BOLD,
+		TextSize = 13,
+	}, topBar)
+	corner(closeBtn, 6)
+	stroke(closeBtn, THEME.border, 1, 0.2)
+
+	local dragging = false
+	local dragStart = Vector2.zero
+	local startPos = UDim2.new()
+	trackConn(topBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = mainFrame.Position
+		end
+	end))
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - dragStart
+			mainFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+	trackConn(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+
+	local tabBar = make("Frame", {
+		Size = UDim2.new(1, -24, 0, 34),
+		Position = UDim2.fromOffset(12, 52),
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = THEME.panelTrans,
+	}, mainFrame)
+	corner(tabBar, 8)
+	stroke(tabBar, THEME.border, 1, 0.2)
+
+	local tabLayout = Instance.new("UIListLayout")
+	tabLayout.FillDirection = Enum.FillDirection.Horizontal
+	tabLayout.Padding = UDim.new(0, 6)
+	tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	tabLayout.Parent = tabBar
+
+	local contentHolder = make("Frame", {
+		Size = UDim2.new(1, -24, 1, -104),
+		Position = UDim2.fromOffset(12, 94),
+		BackgroundTransparency = 1,
+	}, mainFrame)
+
+	local pages: { [string]: Frame } = {}
+	local tabButtons: { [string]: TextButton } = {}
+
+	local function createPage(name: string): Frame
+		local p = make("Frame", {
+			Name = name .. "Page",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Visible = false,
+		}, contentHolder)
+		pages[name] = p
+		return p
+	end
+
+	local scriptsPage = createPage("Scripts")
+	local logPage = createPage("Log")
+	local overviewPage = createPage("Overview")
+
+	local function switchTab(name: string)
+		for k, p in pairs(pages) do
+			p.Visible = (k == name)
+		end
+		for k, btn in pairs(tabButtons) do
+			local active = (k == name)
+			btn.BackgroundColor3 = active and THEME.accentSoft or THEME.card
+			btn.BackgroundTransparency = active and 0.14 or THEME.cardTrans
+			btn.TextColor3 = active and THEME.text or THEME.dim
+		end
+	end
+
+	local function makeTabBtn(name: string, text: string)
+		local b = make("TextButton", {
+			Size = UDim2.new(0.32, 0, 0, 26),
+			BackgroundColor3 = THEME.card,
+			BackgroundTransparency = THEME.cardTrans,
+			Text = text,
+			TextColor3 = THEME.dim,
+			Font = FONT_BOLD,
+			TextSize = 12,
+		}, tabBar)
+		corner(b, 6)
+		b.Activated:Connect(function()
+			switchTab(name)
+		end)
+		tabButtons[name] = b
+	end
+
+	makeTabBtn("Scripts", "Scripts")
+	makeTabBtn("Log", "Log")
+	makeTabBtn("Overview", "Overview")
+
+	-------------------------------- Tab 1: Scripts
+	local function makeToggleCard(
+		parent: Instance,
+		yPos: number,
+		titleText: string,
+		descText: string,
+		initialState: boolean,
+		onToggle: (boolean) -> ()
+	): (TextButton, Frame, Frame)
+		local card = make("Frame", {
+			Size = UDim2.new(1, 0, 0, 82),
+			Position = UDim2.fromOffset(0, yPos),
+			BackgroundColor3 = THEME.card,
+			BackgroundTransparency = THEME.cardTrans,
+		}, parent)
+		corner(card, 10)
+		stroke(card, THEME.border, 1, 0.2)
+
+		make("TextLabel", {
+			Size = UDim2.new(1, -110, 0, 24),
+			Position = UDim2.fromOffset(14, 12),
+			BackgroundTransparency = 1,
+			Text = titleText,
+			TextColor3 = THEME.text,
+			Font = FONT_BOLD,
+			TextSize = 14,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
+
+		make("TextLabel", {
+			Size = UDim2.new(1, -110, 0, 34),
+			Position = UDim2.fromOffset(14, 36),
+			BackgroundTransparency = 1,
+			Text = descText,
+			TextColor3 = THEME.dim,
+			Font = FONT,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		}, card)
+
+		local switchBg = make("TextButton", {
+			Size = UDim2.fromOffset(56, 28),
+			Position = UDim2.new(1, -72, 0.5, -14),
+			BackgroundColor3 = initialState and THEME.success or Color3.fromRGB(58, 60, 66),
+			Text = "",
+		}, card)
+		corner(switchBg, 999)
+
+		local knob = make("Frame", {
+			Size = UDim2.fromOffset(22, 22),
+			Position = initialState and UDim2.fromOffset(31, 3) or UDim2.fromOffset(3, 3),
+			BackgroundColor3 = Color3.fromRGB(245, 246, 248),
+		}, switchBg)
+		corner(knob, 999)
+
+		local state = initialState
+		local function applyVisual(s: boolean)
+			state = s
+			switchBg.BackgroundColor3 = s and THEME.success or Color3.fromRGB(58, 60, 66)
+			TweenService:Create(knob, TweenInfo.new(0.14), {
+				Position = s and UDim2.fromOffset(31, 3) or UDim2.fromOffset(3, 3),
+			}):Play()
+		end
+
+		switchBg.Activated:Connect(function()
+			applyVisual(not state)
+			onToggle(state)
+		end)
+
+		return switchBg, knob, card
+	end
+
+	makeToggleCard(
+		scriptsPage,
+		4,
+		"Player / Viewmodel ESP",
+		"Shows characters (AlwaysOnTop Highlight) inside Viewmodels with zero lag.",
+		false,
+		function(on)
+			setEspEnabled(on, false)
+		end
+	)
+
+	local recoilSwitchBtn, recoilKnob = makeToggleCard(
+		scriptsPage,
+		98,
+		"DynamicZeroRecoil (F6)",
+		"Bound camera Euler lock with mouse delta tracking & recovery.",
+		false,
+		function(on)
+			setRecoilEnabled(on, false)
+		end
+	)
+
+	syncRecoilUi = function()
+		local on = RECOIL_SETTINGS.Enabled
+		recoilSwitchBtn.BackgroundColor3 = on and THEME.success or Color3.fromRGB(58, 60, 66)
+		TweenService:Create(recoilKnob, TweenInfo.new(0.14), {
+			Position = on and UDim2.fromOffset(31, 3) or UDim2.fromOffset(3, 3),
+		}):Play()
+	end
+
+	-------------------------------- Tab 2: Log
+	local logScroll = make("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = THEME.cardTrans,
+		ScrollBarThickness = 5,
+		CanvasSize = UDim2.fromOffset(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, logPage)
+	corner(logScroll, 10)
+	stroke(logScroll, THEME.border, 1, 0.2)
+
+	local logPad = Instance.new("UIPadding")
+	logPad.PaddingTop = UDim.new(0, 8)
+	logPad.PaddingBottom = UDim.new(0, 8)
+	logPad.PaddingLeft = UDim.new(0, 10)
+	logPad.PaddingRight = UDim.new(0, 10)
+	logPad.Parent = logScroll
+
+	local logLayout = Instance.new("UIListLayout")
+	logLayout.Padding = UDim.new(0, 6)
+	logLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	logLayout.Parent = logScroll
+
+	local logOrder = 0
+	pushLog = function(text: string, color: Color3?)
+		if destroyed then
+			return
+		end
+		local c = color or THEME.text
+		local stamp = formatClock()
+		table.insert(logEntries, { timeStr = stamp, text = text, color = c })
+
+		logOrder += 1
+		make("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1,
+			Text = string.format("[%s]  %s", stamp, text),
+			TextColor3 = c,
+			Font = FONT,
+			TextSize = 12,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			LayoutOrder = logOrder,
+		}, logScroll)
+	end
+
+	-------------------------------- Tab 3: Overview
+	local ovScroll = make("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		ScrollBarThickness = 5,
+		CanvasSize = UDim2.fromOffset(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, overviewPage)
+
+	local profileCard = make("Frame", {
+		Size = UDim2.new(1, -6, 0, 96),
+		Position = UDim2.fromOffset(0, 2),
+		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = THEME.cardTrans,
+	}, ovScroll)
+	corner(profileCard, 10)
+	stroke(profileCard, THEME.border, 1, 0.2)
+
+	local avatarImg = make("ImageLabel", {
+		Size = UDim2.fromOffset(68, 68),
+		Position = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = THEME.panel,
+		BackgroundTransparency = THEME.panelTrans,
+	}, profileCard)
+	corner(avatarImg, 999)
+	stroke(avatarImg, THEME.accent, 1.5, 0.15)
+
+	task.spawn(function()
+		local ok, content = pcall(function()
+			return Players:GetUserThumbnailAsync(
+				player.UserId,
+				Enum.ThumbnailType.HeadShot,
+				Enum.ThumbnailSize.Size150x150
+			)
+		end)
+		if ok and content and not destroyed then
+			avatarImg.Image = content
+		end
+	end)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -100, 0, 26),
+		Position = UDim2.fromOffset(96, 18),
+		BackgroundTransparency = 1,
+		Text = player.DisplayName,
+		TextColor3 = THEME.text,
+		Font = FONT_BOLD,
+		TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, profileCard)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -100, 0, 22),
+		Position = UDim2.fromOffset(96, 46),
+		BackgroundTransparency = 1,
+		Text = "@" .. player.Name .. "  •  ID: " .. tostring(player.UserId),
+		TextColor3 = THEME.dim,
+		Font = FONT,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, profileCard)
+
+	local creditsCard = make("Frame", {
+		Size = UDim2.new(1, -6, 0, 104),
+		Position = UDim2.fromOffset(0, 112),
+		BackgroundColor3 = THEME.card,
+		BackgroundTransparency = THEME.cardTrans,
+	}, ovScroll)
+	corner(creditsCard, 10)
+	stroke(creditsCard, THEME.border, 1, 0.2)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -24, 0, 24),
+		Position = UDim2.fromOffset(14, 12),
+		BackgroundTransparency = 1,
+		Text = "Credits",
+		TextColor3 = THEME.accent,
+		Font = FONT_BOLD,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, creditsCard)
+
+	make("TextLabel", {
+		Size = UDim2.new(1, -28, 0, 56),
+		Position = UDim2.fromOffset(14, 38),
+		BackgroundTransparency = 1,
+		Text = "Script & Hub Creator: Discord: o1nf\nF1: Toggle Hub  •  F2: Cleanup  •  F6: DynamicZeroRecoil",
+		TextColor3 = THEME.text,
+		Font = FONT,
+		TextSize = 12,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, creditsCard)
+
+	openBtn.Activated:Connect(function()
+		setHubOpen(true, openBtn, mainFrame)
+	end)
+
+	minBtn.Activated:Connect(function()
+		setHubOpen(false, openBtn, mainFrame)
+	end)
+
+	local function destroyHubCompletely()
+		if destroyed then
+			return
+		end
+		destroyed = true
+		hubOpen = false
+
+		restoreMouseState()
+		unbindRecoil()
+
+		setEspEnabled(false, true)
+		setRecoilEnabled(false, true)
+
+		for _, conn in ipairs(hlConnections) do
+			conn:Disconnect()
+		end
+		table.clear(hlConnections)
+
+		for _, conn in ipairs(connections) do
+			conn:Disconnect()
+		end
+		table.clear(connections)
+
+		if gui then
+			gui:Destroy()
+			gui = nil
+		end
+
+		script:Destroy()
+	end
+
+	closeBtn.Activated:Connect(destroyHubCompletely)
+
+	local folder = Workspace:FindFirstChild(FOLDER_NAME)
+	if folder then
+		hookFolder(folder)
+	end
+	trackConn(Workspace.ChildAdded:Connect(function(child)
+		if not destroyed and child.Name == FOLDER_NAME then
+			hookFolder(child)
+		end
+	end))
+
+	trackConn(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+		if not destroyed then
+			syncCameraAngles()
+		end
+	end))
+
+	trackConn(UserInputService.InputBegan:Connect(function(input, processed)
+		if destroyed then
+			return
+		end
+		if not processed and input.KeyCode == Enum.KeyCode.F1 then
+			setHubOpen(not hubOpen, openBtn, mainFrame)
+			return
+		end
+		if not processed and input.KeyCode == Enum.KeyCode.F2 then
+			destroyHubCompletely()
+			return
+		end
+		if not processed and input.KeyCode == RECOIL_SETTINGS.ToggleKey then
+			setRecoilEnabled(not RECOIL_SETTINGS.Enabled, false)
+			return
+		end
+	end))
+
+	bindRecoil()
+	switchTab("Scripts")
+	pushLog("O1NF HUB loaded (Discord: o1nf)", THEME.accent)
+end
+
+buildHub()
