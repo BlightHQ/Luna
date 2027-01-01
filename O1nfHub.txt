@@ -12,8 +12,6 @@ local TeleportService = game:GetService("TeleportService")
 ---------------------------------------------------------------- Auto-Teleport Config
 local AUTO_TELEPORT_CONFIG = {
 	Enabled = true,
-	-- ضع هنا رابط Raw أو Loader النهائي إذا أردت إعادة التحميل من مصدر خارجي
-	-- إذا تركته فارغاً، سيحاول استخدام المصدر الممرر أو إعادة تشغيل السكربت الحالي
 	LoaderUrl = "",
 }
 
@@ -270,6 +268,33 @@ local function setEspEnabled(state: boolean, silent: boolean?)
 end
 
 ---------------------------------------------------------------- DynamicZeroRecoil System
+local RECOIL_SETTINGS = {
+	Enabled = false,
+	ToggleKey = Enum.KeyCode.F6,
+	ActiveKey = Enum.UserInputType.MouseButton1,
+	Sens = 1.0,
+	Smoothness = 0.12,
+}
+
+local targetX, targetY, targetZ = 0, 0, 0
+local isFiring = false
+local recoveryTime = 0
+local recoilBound = false
+local syncRecoilUi: (() -> ())? = nil
+
+local function getCamera(): Camera?
+	return Workspace.CurrentCamera
+end
+
+local function syncCameraAngles()
+	local cam = getCamera()
+	if not cam then
+		return
+	end
+	local x, y, z = cam.CFrame:ToEulerAnglesYXZ()
+	targetX, targetY, targetZ = x, y, z
+end
+
 local function stepDynamicZeroRecoil(dt: number)
 	if destroyed then
 		return
@@ -327,6 +352,48 @@ local function stepDynamicZeroRecoil(dt: number)
 		else
 			syncCameraAngles()
 		end
+	end
+end
+
+local function bindRecoil()
+	if recoilBound then
+		return
+	end
+	recoilBound = true
+	syncCameraAngles()
+	RunService:BindToRenderStep("DynamicZeroRecoil", Enum.RenderPriority.Camera.Value + 1, stepDynamicZeroRecoil)
+end
+
+local function unbindRecoil()
+	if not recoilBound then
+		return
+	end
+	recoilBound = false
+	pcall(function()
+		RunService:UnbindFromRenderStep("DynamicZeroRecoil")
+	end)
+end
+
+local function setRecoilEnabled(state: boolean, silent: boolean?)
+	if RECOIL_SETTINGS.Enabled == state then
+		return
+	end
+	RECOIL_SETTINGS.Enabled = state
+	isFiring = false
+	recoveryTime = 0
+	syncCameraAngles()
+
+	if state then
+		if not silent then
+			pushLog("DynamicZeroRecoil enabled", THEME.success)
+		end
+	else
+		if not silent then
+			pushLog("DynamicZeroRecoil disabled", THEME.warn)
+		end
+	end
+	if syncRecoilUi then
+		syncRecoilUi()
 	end
 end
 
@@ -877,7 +944,6 @@ local function buildHub()
 
 	closeBtn.Activated:Connect(destroyHubCompletely)
 
-	-- حجز إعادة التشغيل عند بدء الانتقال إلى ماب/سيرفر جديد
 	trackConn(player.OnTeleport:Connect(function(state)
 		if state == Enum.TeleportState.Started then
 			queueHubOnTeleport(pushLog)
